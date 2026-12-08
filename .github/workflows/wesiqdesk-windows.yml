@@ -198,9 +198,10 @@ jobs:
           [ -n "$runner_res" ] && cp "$runner_res" ./libs/portable/Runner.res || echo "Runner.res não encontrado"
 
       - name: Download RustDeskTempTopMostWindow artifacts
+        continue-on-error: true
         uses: actions/download-artifact@v4
         with:
-          name: topmostwindow-artifacts
+          name: topmostwindow-artifacts-x64
           path: "./rustdesk"
 
       - name: WESIQ - logo, ícone dos atalhos e custom_.txt
