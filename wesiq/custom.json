@@ -1,0 +1,14 @@
+{
+  "app-name": "WESIQDesk",
+  "override-settings": {
+    "custom-rendezvous-server": "200.150.201.88",
+    "relay-server": "200.150.201.88",
+    "key": "FJfUu0y0ojolvTK1HcPxQ1FiPMDJn+7Hriq7Mn6j4HA=",
+    "api-server": "",
+    "hide-server-settings": "Y",
+    "hide-proxy-settings": "Y",
+    "hide-websocket-settings": "Y",
+    "hide-powered-by-me": "Y"
+  },
+  "default-settings": {}
+}

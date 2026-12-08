@@ -1,0 +1,261 @@
+# WESIQDesk — build do cliente Windows com a marca WESIQ.
+# Base: RustDesk 1.5.4 (AGPL-3.0, https://github.com/rustdesk/rustdesk). As mudanças da marca
+# são aplicadas aqui, no build, a partir dos arquivos da pasta wesiq/ deste repositório.
+# Passos de marca adaptados de rdgen (GPL-3.0, https://github.com/bryangerlach/rdgen).
+name: WESIQDesk Windows
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [wesiqdesk]
+    paths:
+      - "wesiq/**"
+      - ".github/workflows/wesiqdesk-windows.yml"
+
+permissions:
+  contents: write
+
+env:
+  SCITER_RUST_VERSION: "1.75"
+  LLVM_VERSION: "15.0.6"
+  FLUTTER_VERSION: "3.24.5"
+  VCPKG_BINARY_SOURCES: "clear"
+  VCPKG_COMMIT_ID: "9e593bb18ea69cc5095e012465dcd675a822ed0d"
+  VERSION: "1.5.4"
+  APPNAME: "WESIQDesk"
+  WESIQ_HOST: "200.150.201.88"
+  WESIQ_KEY: "FJfUu0y0ojolvTK1HcPxQ1FiPMDJn+7Hriq7Mn6j4HA="
+  UPLOAD_ARTIFACT: "true"
+
+jobs:
+  generate-bridge:
+    uses: ./.github/workflows/bridge.yml
+    with:
+      use-cache: false
+
+  build-topmost:
+    uses: ./.github/workflows/third-party-RustDeskTempTopMostWindow.yml
+    with:
+      upload-artifact: true
+      target: windows-2022
+      configuration: Release
+      platform: x64
+      target_version: Windows10
+
+  build-windows:
+    name: WESIQDesk x86_64
+    needs: [generate-bridge, build-topmost]
+    runs-on: windows-2022
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          submodules: recursive
+
+      - name: Restore bridge files
+        uses: actions/download-artifact@v4
+        with:
+          name: bridge-artifact
+          path: ./
+
+      # ---------------- Marca WESIQ ----------------
+      - name: WESIQ - nome, empresa e textos
+        shell: bash
+        run: |
+          set -e
+          A="$APPNAME"
+          sed -i -e "s|description = \"RustDesk Remote Desktop\"|description = \"$A\"|" ./Cargo.toml ./libs/portable/Cargo.toml
+          sed -i -e "s|ProductName = \"RustDesk\"|ProductName = \"$A\"|" ./Cargo.toml ./libs/portable/Cargo.toml
+          sed -i -e "s|FileDescription = \"RustDesk Remote Desktop\"|FileDescription = \"$A - Acesso remoto WESIQ\"|" ./Cargo.toml ./libs/portable/Cargo.toml
+          sed -i -e "s|OriginalFilename = \"rustdesk.exe\"|OriginalFilename = \"$A.exe\"|" ./Cargo.toml ./libs/portable/Cargo.toml
+          sed -i -e "s|const APP_PREFIX: \&str = \"rustdesk\";|const APP_PREFIX: \&str = \"$A\";|" ./libs/portable/src/main.rs
+          R=./flutter/windows/runner/Runner.rc
+          sed -i -e "s|\"RustDesk Remote Desktop\"|\"$A - Acesso remoto WESIQ\"|" $R
+          sed -i -e "s|VALUE \"InternalName\", \"rustdesk\"|VALUE \"InternalName\", \"$A\"|" $R
+          sed -i -e "s|\"rustdesk.exe\"|\"$A.exe\"|" $R
+          sed -i -e "s|\"RustDesk\"|\"$A\"|" $R
+          sed -i -e "s|VALUE \"CompanyName\", \"Purslane Tech Pte. Ltd.\"|VALUE \"CompanyName\", \"WESIQ\"|" $R
+          find ./src/lang -name "*.rs" -exec sed -i -e "s|RustDesk|$A|g" {} \;
+          grep -n "APP_PREFIX" ./libs/portable/src/main.rs | head -2
+          grep -n "VALUE" $R
+
+      - name: WESIQ - servidor e chave embutidos
+        shell: bash
+        run: |
+          set -e
+          C=./libs/hbb_common/src/config.rs
+          grep -q "rs-ny.rustdesk.com" $C
+          grep -q "OeVuKk5nlHiXp+APNn0Y3pC1Iwpwn44JGqrQCsWqmBw=" $C
+          sed -i -e "s|rs-ny.rustdesk.com|$WESIQ_HOST|" $C
+          sed -i -e "s|OeVuKk5nlHiXp+APNn0Y3pC1Iwpwn44JGqrQCsWqmBw=|$WESIQ_KEY|" $C
+          grep -n "RENDEZVOUS_SERVERS\|RS_PUB_KEY" $C
+
+      - name: WESIQ - liberar custom_.txt e tirar dica de servidor
+        shell: bash
+        run: |
+          set -e
+          python3 wesiq/patches/allowCustom.py
+          git apply wesiq/patches/removeSetupServerTip.diff || echo "dica de servidor: patch não aplicou (seguindo)"
+
+      - name: WESIQ - cores
+        continue-on-error: true
+        shell: bash
+        env:
+          THEME_ACCENT: "0A6CFF"
+          THEME_SURFACE_DARK: "0B1A33"
+          THEME_ME_COLOR: "14D8FF"
+        run: python3 wesiq/patches/themeColors.py
+
+      - name: WESIQ - ícones e logo
+        shell: bash
+        run: |
+          set -e
+          cp wesiq/icon.ico res/icon.ico
+          cp wesiq/tray-icon.ico res/tray-icon.ico
+          cp wesiq/icon.png res/icon.png
+          cp wesiq/32x32.png res/32x32.png
+          cp wesiq/64x64.png res/64x64.png
+          cp wesiq/128x128.png res/128x128.png
+          cp "wesiq/128x128@2x.png" "res/128x128@2x.png"
+          cp wesiq/icon.ico flutter/windows/runner/resources/app_icon.ico
+          cp wesiq/icon.svg flutter/assets/icon.svg
+          cp wesiq/icon-48.png flutter/assets/icon.png
+
+      # ---------------- Build (igual ao CI oficial do 1.5.4, só x64) ----------------
+      - name: Install LLVM and Clang
+        uses: KyleMayes/install-llvm-action@v2
+        with:
+          version: ${{ env.LLVM_VERSION }}
+
+      - name: Install flutter
+        uses: subosito/flutter-action@2783a3f08e1baf891508463f8c6653c258246225 # v2.12.0
+        with:
+          channel: "stable"
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          architecture: x64
+
+      - name: Replace engine with rustdesk custom flutter engine
+        run: |
+          flutter doctor -v
+          flutter precache --windows
+          Invoke-WebRequest -Uri https://github.com/rustdesk/engine/releases/download/main/windows-x64-release.zip -OutFile windows-x64-release.zip
+          if ((Get-FileHash windows-x64-release.zip -Algorithm SHA256).Hash -ne 'ec8cabf36ee4ff24c8d98de25b00e70781eb03876265aee84d0fe554a110036e') { throw 'windows-x64-release.zip: SHA-256 mismatch' }
+          Expand-Archive -Path windows-x64-release.zip -DestinationPath windows-x64-release
+          mv -Force windows-x64-release/*  C:/hostedtoolcache/windows/flutter/stable-${{ env.FLUTTER_VERSION }}-x64/bin/cache/artifacts/engine/windows-x64-release/
+
+      - name: Patch flutter
+        shell: bash
+        run: |
+          cp .github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff $(dirname $(dirname $(which flutter)))
+          cd $(dirname $(dirname $(which flutter)))
+          git apply flutter_3.24.4_dropdown_menu_enableFilter.diff
+
+      - name: Get Flutter packages (lockfile enforced)
+        working-directory: flutter
+        run: flutter pub get --enforce-lockfile
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: ${{ env.SCITER_RUST_VERSION }}
+          targets: x86_64-pc-windows-msvc
+          components: "rustfmt"
+
+      - name: Setup vcpkg
+        uses: lukka/run-vcpkg@v11
+        with:
+          vcpkgDirectory: C:\vcpkg
+          vcpkgGitCommitId: ${{ env.VCPKG_COMMIT_ID }}
+          doNotCache: true
+
+      - name: Install vcpkg dependencies
+        env:
+          VCPKG_DEFAULT_HOST_TRIPLET: x64-windows-static
+        shell: bash
+        run: |
+          if ! $VCPKG_ROOT/vcpkg install --triplet x64-windows-static --x-install-root="$VCPKG_ROOT/installed"; then
+            find "${VCPKG_ROOT}/" -name "*.log" | while read -r _1; do echo "$_1:"; cat "$_1"; done
+            exit 1
+          fi
+
+      - name: Build
+        run: |
+          python3 .\build.py --portable --flutter --skip-portable-pack --hwcodec --vram
+          mv ./flutter/build/windows/x64/runner/Release ./rustdesk
+          Invoke-WebRequest -Uri https://github.com/rustdesk-org/rdev/releases/download/usbmmidd_v2/usbmmidd_v2.zip -OutFile usbmmidd_v2.zip
+          if ((Get-FileHash usbmmidd_v2.zip -Algorithm SHA256).Hash -ne '629b51e9944762bae73948171c65d09a79595cf4c771a82ebc003fbba5b24f51') { throw 'usbmmidd_v2.zip: SHA-256 mismatch' }
+          Expand-Archive usbmmidd_v2.zip -DestinationPath .
+          Remove-Item -Path usbmmidd_v2\Win32 -Recurse
+          Remove-Item -Path "usbmmidd_v2\deviceinstaller64.exe", "usbmmidd_v2\deviceinstaller.exe", "usbmmidd_v2\usbmmidd.bat"
+          mv -Force .\usbmmidd_v2 ./rustdesk
+
+      - name: find Runner.res
+        continue-on-error: true
+        shell: bash
+        run: |
+          runner_res=$(find . -name "Runner.res" | head -1)
+          [ -n "$runner_res" ] && cp "$runner_res" ./libs/portable/Runner.res || echo "Runner.res não encontrado"
+
+      - name: Download RustDeskTempTopMostWindow artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: topmostwindow-artifacts
+          path: "./rustdesk"
+
+      - name: WESIQ - logo, ícone dos atalhos e custom_.txt
+        shell: bash
+        run: |
+          set -e
+          cp wesiq/logo.png ./rustdesk/data/flutter_assets/assets/logo.png
+          cp wesiq/icon.ico ./rustdesk/data/flutter_assets/assets/icon.ico
+          python3 - <<'PY'
+          import base64, json, os
+          cfg = json.load(open('wesiq/custom.json', encoding='utf-8'))
+          open('rustdesk/custom_.txt', 'w').write(base64.b64encode(json.dumps(cfg, separators=(',', ':')).encode()).decode())
+          print('custom_.txt ok:', sorted(cfg.keys()))
+          PY
+
+      - name: Build self-extracted executable
+        shell: bash
+        run: |
+          set -e
+          mv "./rustdesk/rustdesk.exe" "./rustdesk/$APPNAME.exe"
+          sed -i '/dpiAware/d' res/manifest.xml
+          pushd ./libs/portable
+          pip3 install -r requirements.txt
+          python3 ./generate.py -f ../../rustdesk/ -o . -e "../../rustdesk/$APPNAME.exe"
+          popd
+          mkdir -p ./SignOutput
+          mv ./target/release/rustdesk-portable-packer.exe "./SignOutput/$APPNAME.exe"
+
+      - name: Add MSBuild to PATH
+        uses: microsoft/setup-msbuild@v2
+
+      - name: Build msi
+        continue-on-error: true
+        run: |
+          pushd ./res/msi
+          python preprocess.py --app-name "${{ env.APPNAME }}" --arp -d ../../rustdesk
+          nuget restore msi.sln
+          msbuild msi.sln -p:Configuration=Release -p:Platform=x64 /p:TargetVersion=Windows10
+          $msi = Get-ChildItem ./Package/bin/*/Release/en-us/Package.msi | Select-Object -First 1
+          popd
+          mv $msi.FullName "./SignOutput/${{ env.APPNAME }}.msi"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: WESIQDesk-windows-x64
+          path: ./SignOutput
+
+      - name: Publish release
+        uses: softprops/action-gh-release@de2c0eb89ae2a093876385947365aca7b0e5f844 # v1
+        with:
+          prerelease: true
+          tag_name: wesiqdesk-${{ env.VERSION }}-${{ github.run_number }}
+          name: WESIQDesk ${{ env.VERSION }} (build ${{ github.run_number }})
+          body: "WESIQDesk: RustDesk ${{ env.VERSION }} com a marca WESIQ e o servidor WESIQ embutido. Código-fonte: este repositório (branch wesiqdesk), licença AGPL-3.0."
+          files: |
+            ./SignOutput/*.exe
+            ./SignOutput/*.msi
